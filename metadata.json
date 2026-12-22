@@ -1,0 +1,6 @@
+{
+  "name": "KING VPN",
+  "description": "کلاینت حرفه‌ای اندروید VPN با رابط شیشه‌ای مایع، راست‌به‌چپ فارسی و موتور بومی xray-rust",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
