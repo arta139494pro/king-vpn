@@ -37,9 +37,16 @@ class TelegramChannelFetcher(
             .build()
     }
 
+    @Volatile
+    private var lastPostId: String? = null
+
+    @Volatile
+    private var lastMessageHash: Int = 0
+
     suspend fun fetchLatestConfigs(
         channelUsername: String = CHANNEL_USERNAME,
-        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8")
+        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8"),
+        isRefresh: Boolean = false
     ): TelegramFetchResult = withContext(Dispatchers.IO) {
         val cleanChannel = channelUsername.trim().removePrefix("@")
         if (cleanChannel.isEmpty() || !CHANNEL_NAME_REGEX.matches(cleanChannel)) {
@@ -49,67 +56,146 @@ class TelegramChannelFetcher(
             )
         }
 
-        val url = "https://t.me/s/$cleanChannel"
-        LiveLogStore.network("TELEGRAM", "Fetching latest post from @$cleanChannel")
+        var nextUrl: String? = "https://t.me/s/$cleanChannel"
+        var lastBeforeId: Long? = null
+        var pagesScanned = 0
+        var messagesScanned = 0
+        var totalRejectedLinks = 0
+        var foundPost: TelegramChannelPost? = null
+        var foundResult: TelegramFetchResult? = null
+        val seenPostIds = mutableSetOf<String>()
 
-        val html = try {
-            if (htmlLoader != null) {
-                htmlLoader.invoke(url)
-            } else {
-                executeCancellableGet(url)
+        LiveLogStore.network("TELEGRAM", "Searching backwards from latest posts in @$cleanChannel")
+
+        while (nextUrl != null && pagesScanned < MAX_BACKWARD_PAGES && foundResult == null) {
+            val currentUrl = nextUrl
+            val html = try {
+                if (htmlLoader != null) {
+                    htmlLoader.invoke(currentUrl)
+                } else {
+                    executeCancellableGet(currentUrl, cleanChannel)
+                }
+            } catch (ex: TelegramFetchException) {
+                if (pagesScanned == 0) {
+                    LiveLogStore.error("TELEGRAM", ex.userMessageEn, hint = ex.userMessageFa)
+                    throw ex
+                }
+                // Stop pagination cleanly if an older page fails
+                LiveLogStore.warn("TELEGRAM", "Stopped backwards scan at page ${pagesScanned + 1}: ${ex.userMessageEn}")
+                break
+            } catch (ex: SocketTimeoutException) {
+                if (pagesScanned > 0) break
+                val err = TelegramFetchException(
+                    userMessageFa = "زمان اتصال به تلگرام به پایان رسید (Timeout). وضعیت اینترنت یا دسترسی به t.me را بررسی کنید.",
+                    userMessageEn = "Telegram request timed out.",
+                    cause = ex
+                )
+                LiveLogStore.error("TELEGRAM", err.userMessageEn, hint = err.userMessageFa)
+                throw err
+            } catch (ex: UnknownHostException) {
+                if (pagesScanned > 0) break
+                val err = TelegramFetchException(
+                    userMessageFa = "دسترسی به سرور تلگرام (t.me) امکان‌پذیر نیست. اتصال اینترنت یا DNS را بررسی کنید.",
+                    userMessageEn = "Unable to resolve Telegram host (t.me).",
+                    cause = ex
+                )
+                LiveLogStore.error("TELEGRAM", err.userMessageEn, hint = err.userMessageFa)
+                throw err
+            } catch (ex: IOException) {
+                if (pagesScanned > 0) break
+                val err = TelegramFetchException(
+                    userMessageFa = "خطا در ارتباط با تلگرام: ${ex.message ?: "خطای شبکه"}",
+                    userMessageEn = "Telegram network error: ${ex.message ?: ex.javaClass.simpleName}",
+                    cause = ex
+                )
+                LiveLogStore.error("TELEGRAM", err.userMessageEn, hint = err.userMessageFa)
+                throw err
             }
-        } catch (ex: TelegramFetchException) {
-            LiveLogStore.error("TELEGRAM", ex.userMessageEn, hint = ex.userMessageFa)
-            throw ex
-        } catch (ex: SocketTimeoutException) {
-            val err = TelegramFetchException(
-                userMessageFa = "زمان اتصال به تلگرام به پایان رسید (Timeout). وضعیت اینترنت یا دسترسی به t.me را بررسی کنید.",
-                userMessageEn = "Telegram request timed out.",
-                cause = ex
-            )
-            LiveLogStore.error("TELEGRAM", err.userMessageEn, hint = err.userMessageFa)
-            throw err
-        } catch (ex: UnknownHostException) {
-            val err = TelegramFetchException(
-                userMessageFa = "دسترسی به سرور تلگرام (t.me) امکان‌پذیر نیست. اتصال اینترنت یا DNS را بررسی کنید.",
-                userMessageEn = "Unable to resolve Telegram host (t.me).",
-                cause = ex
-            )
-            LiveLogStore.error("TELEGRAM", err.userMessageEn, hint = err.userMessageFa)
-            throw err
-        } catch (ex: IOException) {
-            val err = TelegramFetchException(
-                userMessageFa = "خطا در ارتباط با تلگرام: ${ex.message ?: "خطای شبکه"}",
-                userMessageEn = "Telegram network error: ${ex.message ?: ex.javaClass.simpleName}",
-                cause = ex
-            )
-            LiveLogStore.error("TELEGRAM", err.userMessageEn, hint = err.userMessageFa)
+
+            val page = try {
+                TelegramConfigExtractor.parseChannelPostsNewestFirst(html)
+            } catch (ex: TelegramFetchException) {
+                if (pagesScanned == 0) {
+                    LiveLogStore.warn("TELEGRAM", ex.userMessageEn, hint = ex.userMessageFa)
+                    throw ex
+                }
+                break
+            }
+
+            pagesScanned++
+            val unseenPosts = page.postsNewestFirst.filter { post ->
+                val key = post.postId ?: "${pagesScanned}:${post.publishedAt}:${post.messageText.hashCode()}"
+                seenPostIds.add(key)
+            }
+            if (unseenPosts.isEmpty()) break
+
+            messagesScanned += unseenPosts.size
+            for (post in unseenPosts) {
+                val candidates = TelegramConfigExtractor.extractAllConfigLinks(post.messageText)
+                val parsed = TelegramConfigExtractor.tryParseConfigsFromPost(post, parser, dnsServers)
+                if (parsed != null && parsed.configs.isNotEmpty()) {
+                    foundPost = post
+                    foundResult = parsed
+                    break
+                } else {
+                    totalRejectedLinks += candidates.size
+                }
+            }
+
+            if (foundResult == null) {
+                val oldestId = page.oldestNumericId
+                if (oldestId != null && (lastBeforeId == null || oldestId < lastBeforeId)) {
+                    lastBeforeId = oldestId
+                    nextUrl = "https://t.me/s/$cleanChannel?before=$oldestId"
+                } else {
+                    nextUrl = null
+                }
+            }
+        }
+
+        if (foundPost == null || foundResult == null) {
+            val err = if (totalRejectedLinks > 0) {
+                TelegramFetchException(
+                    userMessageFa = "در $messagesScanned پیام اخیر کانال @$cleanChannel هیچ کانفیگ معتبر و پشتیبانی‌شده‌ای یافت نشد ($totalRejectedLinks لینک نامعتبر یا پشتیبانی‌نشده رد شد).",
+                    userMessageEn = "Links were found in the last $messagesScanned posts of @$cleanChannel, but none were valid or supported ($totalRejectedLinks invalid/unsupported)."
+                )
+            } else {
+                TelegramFetchException(
+                    userMessageFa = "هیچ پیام دارای کانفیگ معتبری در $messagesScanned پیام اخیر کانال @$cleanChannel یافت نشد.",
+                    userMessageEn = "No valid VPN configurations were found in the last $messagesScanned posts of @$cleanChannel."
+                )
+            }
+            LiveLogStore.warn("TELEGRAM", err.userMessageEn, hint = err.userMessageFa)
             throw err
         }
 
-        val post = try {
-            TelegramConfigExtractor.parseLatestChannelPost(html)
-        } catch (ex: TelegramFetchException) {
-            LiveLogStore.warn("TELEGRAM", ex.userMessageEn, hint = ex.userMessageFa)
-            throw ex
+        val messageHash = foundPost.messageText.hashCode()
+        if (isRefresh && lastPostId != null && lastPostId == foundPost.postId && lastMessageHash == messageHash) {
+            LiveLogStore.info("TELEGRAM", "Newest valid config post in @$cleanChannel is unchanged (${foundPost.postId})")
+            return@withContext TelegramFetchResult(
+                postId = foundPost.postId,
+                publishedAt = foundPost.publishedAt,
+                configs = emptyList(),
+                duplicateInPostCount = 0,
+                invalidLinkCount = 0,
+                isUnchanged = true
+            )
         }
 
-        val result = try {
-            TelegramConfigExtractor.parseConfigsFromPost(post, parser, dnsServers)
-        } catch (ex: TelegramFetchException) {
-            LiveLogStore.warn("TELEGRAM", ex.userMessageEn, hint = ex.userMessageFa)
-            throw ex
-        }
+        lastPostId = foundPost.postId
+        lastMessageHash = messageHash
 
+        val skippedCount = (messagesScanned - 1).coerceAtLeast(0)
         LiveLogStore.info(
             "TELEGRAM",
-            "Extracted ${result.configs.size} valid config(s) from post ${result.postId ?: "latest"}" +
-                if (result.invalidLinkCount > 0) " (${result.invalidLinkCount} invalid skipped)" else ""
+            "Extracted ${foundResult.configs.size} valid config(s) from post ${foundResult.postId ?: "latest"}" +
+                (if (skippedCount > 0) " (skipped $skippedCount newer non-config message(s))" else "") +
+                (if (foundResult.invalidLinkCount > 0) " (${foundResult.invalidLinkCount} invalid skipped)" else "")
         )
-        result
+        foundResult
     }
 
-    private suspend fun executeCancellableGet(url: String): String =
+    private suspend fun executeCancellableGet(url: String, channelUsername: String): String =
         suspendCancellableCoroutine { cont ->
             val request = Request.Builder()
                 .url(url)
@@ -138,8 +224,12 @@ class TelegramChannelFetcher(
                                     userMessageEn = "Telegram access denied (HTTP ${res.code})."
                                 )
                                 404 -> TelegramFetchException(
-                                    userMessageFa = "کانال تلگرام @${CHANNEL_USERNAME} یافت نشد (HTTP 404).",
-                                    userMessageEn = "Telegram channel not found (HTTP 404)."
+                                    userMessageFa = "کانال تلگرام @$channelUsername یافت نشد (HTTP 404).",
+                                    userMessageEn = "Telegram channel @$channelUsername not found (HTTP 404)."
+                                )
+                                429 -> TelegramFetchException(
+                                    userMessageFa = "تعداد درخواست‌ها به تلگرام بیش از حد مجاز است (HTTP 429). کمی بعد دوباره تلاش کنید.",
+                                    userMessageEn = "Telegram rate limit reached (HTTP 429). Please retry shortly."
                                 )
                                 in 500..599 -> TelegramFetchException(
                                     userMessageFa = "سرور تلگرام موقتاً با خطا مواجه شد (HTTP ${res.code}). چند لحظه دیگر دوباره تلاش کنید.",
@@ -196,6 +286,7 @@ class TelegramChannelFetcher(
     companion object {
         const val CHANNEL_USERNAME = "ConfingV2RaayNG"
         private const val MAX_HTML_BYTES = 4 * 1024 * 1024
+        private const val MAX_BACKWARD_PAGES = 10
         private val CHANNEL_NAME_REGEX = Regex("""^[A-Za-z0-9_]{4,32}$""")
     }
 }

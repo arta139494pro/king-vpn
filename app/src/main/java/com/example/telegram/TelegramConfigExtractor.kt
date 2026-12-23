@@ -5,10 +5,15 @@ import com.example.parser.ConfigParser
 import com.example.parser.ParseResult
 import com.example.parser.ParsedServerConfig
 
+data class TelegramParsedPage(
+    val postsNewestFirst: List<TelegramChannelPost>,
+    val oldestNumericId: Long?
+)
+
 /**
- * Extracts the newest published post from Telegram's public web preview HTML
- * (`https://t.me/s/<channel>`) and parses ALL valid VLESS, VMess, Trojan, and Shadowsocks
- * configurations contained inside that message.
+ * Extracts published posts from Telegram's public web preview HTML
+ * (`https://t.me/s/<channel>`) newest-first and searches backwards to find the
+ * most recent message containing valid, engine-supported VPN configurations.
  */
 object TelegramConfigExtractor {
 
@@ -16,7 +21,10 @@ object TelegramConfigExtractor {
         VpnProtocol.VLESS,
         VpnProtocol.VMESS,
         VpnProtocol.TROJAN,
-        VpnProtocol.SHADOWSOCKS
+        VpnProtocol.SHADOWSOCKS,
+        VpnProtocol.HYSTERIA2,
+        VpnProtocol.WIREGUARD,
+        VpnProtocol.SOCKS
     )
 
     private val DATA_POST_REGEX = Regex("""data-post="([^"]+)"""")
@@ -27,13 +35,18 @@ object TelegramConfigExtractor {
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
     private val NUMERIC_ENTITY_REGEX = Regex("""&#(\d+);""")
     private val HEX_ENTITY_REGEX = Regex("""&#x([0-9a-fA-F]+);""")
-    private val SCHEME_START_REGEX = Regex("""(?:vless|vmess|trojan|ss)://""", RegexOption.IGNORE_CASE)
+    // Matches all common VPN link prefixes so links are split cleanly and never merged.
+    // Unsupported schemes like ssr:// or tuic:// are split out here and rejected by ConfigParser.
+    private val SCHEME_START_REGEX = Regex(
+        """(?:vless|vmess|trojan|ssr?|hysteria2|hy2|tuic|wireguard|wg|socks5?)://""",
+        RegexOption.IGNORE_CASE
+    )
 
     /**
-     * Parses Telegram public web preview HTML and returns the newest post found.
-     * Selects the highest numeric message id when present, otherwise the last DOM message.
+     * Parses Telegram public web preview HTML and returns all messages ordered newest-first,
+     * plus the lowest numeric post ID on the page for backwards pagination (`?before=<id>`).
      */
-    fun parseLatestChannelPost(html: String): TelegramChannelPost {
+    fun parseChannelPostsNewestFirst(html: String): TelegramParsedPage {
         if (html.isBlank()) {
             throw TelegramFetchException(
                 userMessageFa = "پاسخ دریافتی از تلگرام خالی است.",
@@ -43,7 +56,6 @@ object TelegramConfigExtractor {
 
         val lower = html.lowercase()
         if (lower.contains("tgme_page_title") && !lower.contains("tgme_widget_message")) {
-            // Public channel exists or placeholder page without web-preview messages
             if (lower.contains("if you have <strong>telegram</strong>") || lower.contains("no posts yet")) {
                 throw TelegramFetchException(
                     userMessageFa = "کانال تلگرام @${TelegramChannelFetcher.CHANNEL_USERNAME} در دسترس نیست یا پیش‌نمایش عمومی ندارد.",
@@ -52,7 +64,6 @@ object TelegramConfigExtractor {
             }
         }
 
-        // Split HTML into message chunks starting at each data-post attribute
         val postMatches = DATA_POST_REGEX.findAll(html).toList()
         if (postMatches.isEmpty()) {
             throw TelegramFetchException(
@@ -61,32 +72,50 @@ object TelegramConfigExtractor {
             )
         }
 
-        data class RawPost(val id: String, val numericId: Long?, val chunk: String)
+        data class RawPost(val id: String, val numericId: Long?, val index: Int, val chunk: String)
 
         val rawPosts = postMatches.mapIndexed { idx, match ->
             val start = match.range.first
             val end = if (idx + 1 < postMatches.size) postMatches[idx + 1].range.first else html.length
             val postId = match.groupValues[1]
             val numericId = postId.substringAfterLast('/').toLongOrNull()
-            RawPost(id = postId, numericId = numericId, chunk = html.substring(start, end))
+            RawPost(id = postId, numericId = numericId, index = idx, chunk = html.substring(start, end))
         }
 
-        val newestPost = if (rawPosts.any { it.numericId != null }) {
-            rawPosts.maxByOrNull { it.numericId ?: Long.MIN_VALUE }!!
+        val hasNumericIds = rawPosts.any { it.numericId != null }
+        val sortedNewestFirst = if (hasNumericIds) {
+            rawPosts.sortedWith(
+                compareByDescending<RawPost> { it.numericId ?: Long.MIN_VALUE }
+                    .thenByDescending { it.index }
+            )
         } else {
-            rawPosts.last()
+            rawPosts.reversed()
         }
 
-        val publishedAt = TIME_DATETIME_REGEX.find(newestPost.chunk)?.groupValues?.getOrNull(1)
-        val rawInnerHtml = extractMessageTextInnerHtml(newestPost.chunk)
-        val plainText = rawInnerHtml?.let { htmlToPlainText(it) }.orEmpty().trim()
+        val oldestNumericId = rawPosts.mapNotNull { it.numericId }.minOrNull()
+        val parsedPosts = sortedNewestFirst.map { raw ->
+            val publishedAt = TIME_DATETIME_REGEX.find(raw.chunk)?.groupValues?.getOrNull(1)
+            val rawInnerHtml = extractMessageTextInnerHtml(raw.chunk)
+            val plainText = rawInnerHtml?.let { htmlToPlainText(it) }.orEmpty().trim()
+            TelegramChannelPost(
+                postId = raw.id,
+                publishedAt = publishedAt,
+                messageText = plainText
+            )
+        }
 
-        return TelegramChannelPost(
-            postId = newestPost.id,
-            publishedAt = publishedAt,
-            messageText = plainText
+        return TelegramParsedPage(
+            postsNewestFirst = parsedPosts,
+            oldestNumericId = oldestNumericId
         )
     }
+
+    /**
+     * Parses Telegram public web preview HTML and returns the newest post found.
+     * Selects the highest numeric message id when present, otherwise the last DOM message.
+     */
+    fun parseLatestChannelPost(html: String): TelegramChannelPost =
+        parseChannelPostsNewestFirst(html).postsNewestFirst.first()
 
     /**
      * Extracts ALL candidate VPN configuration links from a Telegram message body,
@@ -96,14 +125,23 @@ object TelegramConfigExtractor {
     fun extractAllConfigLinks(messageText: String): List<String> {
         if (messageText.isBlank()) return emptyList()
 
-        val matches = SCHEME_START_REGEX.findAll(messageText).toList()
+        val normalized = messageText
+            .replace("\u200B", "")
+            .replace("\u200C", "")
+            .replace("\u200D", "")
+            .replace("\u200E", "")
+            .replace("\u200F", "")
+            .replace("\uFEFF", "")
+            .replace('\r', '\n')
+
+        val matches = SCHEME_START_REGEX.findAll(normalized).toList()
         if (matches.isEmpty()) return emptyList()
 
         val results = mutableListOf<String>()
         for (i in matches.indices) {
             val start = matches[i].range.first
-            val end = if (i + 1 < matches.size) matches[i + 1].range.first else messageText.length
-            val rawSlice = messageText.substring(start, end)
+            val end = if (i + 1 < matches.size) matches[i + 1].range.first else normalized.length
+            val rawSlice = normalized.substring(start, end)
             val cleaned = cleanExtractedCandidate(rawSlice)
             if (cleaned.isNotEmpty()) {
                 results.add(cleaned)
@@ -113,28 +151,36 @@ object TelegramConfigExtractor {
     }
 
     /**
-     * Parses, validates, and deduplicates all supported configs from a Telegram message using
-     * the existing [ConfigParser]. Never fabricates fields or drops valid configs due to one bad link.
+     * Searches [postsNewestFirst] from newest to oldest, skipping plain text, announcements,
+     * empty posts, and posts containing only invalid/unsupported links. Returns the result
+     * for the newest message that yields at least one valid VPN configuration, or null.
      */
-    fun parseConfigsFromPost(
+    fun findNewestValidConfigResult(
+        postsNewestFirst: List<TelegramChannelPost>,
+        parser: ConfigParser,
+        dnsServers: List<String>
+    ): Pair<TelegramChannelPost, TelegramFetchResult>? {
+        for (post in postsNewestFirst) {
+            val result = tryParseConfigsFromPost(post, parser, dnsServers)
+            if (result != null && result.configs.isNotEmpty()) {
+                return post to result
+            }
+        }
+        return null
+    }
+
+    /**
+     * Attempts to parse all valid, engine-supported VPN configs from [post].
+     * Returns null when [post] is blank, has no VPN links, or has only invalid/unsupported links.
+     */
+    fun tryParseConfigsFromPost(
         post: TelegramChannelPost,
         parser: ConfigParser,
         dnsServers: List<String>
-    ): TelegramFetchResult {
-        if (post.messageText.isBlank()) {
-            throw TelegramFetchException(
-                userMessageFa = "آخرین پست کانال @${TelegramChannelFetcher.CHANNEL_USERNAME} خالی است و متنی ندارد.",
-                userMessageEn = "The newest post in @${TelegramChannelFetcher.CHANNEL_USERNAME} is empty."
-            )
-        }
-
+    ): TelegramFetchResult? {
+        if (post.messageText.isBlank()) return null
         val candidates = extractAllConfigLinks(post.messageText)
-        if (candidates.isEmpty()) {
-            throw TelegramFetchException(
-                userMessageFa = "هیچ کانفیگ معتبری (VLESS، VMess، Trojan یا Shadowsocks) در آخرین پست کانال یافت نشد.",
-                userMessageEn = "No valid VLESS, VMess, Trojan, or Shadowsocks configurations were found in the newest post."
-            )
-        }
+        if (candidates.isEmpty()) return null
 
         val uniqueConfigs = mutableListOf<ParsedServerConfig>()
         val seenFingerprints = mutableSetOf<String>()
@@ -167,12 +213,7 @@ object TelegramConfigExtractor {
             }
         }
 
-        if (uniqueConfigs.isEmpty()) {
-            throw TelegramFetchException(
-                userMessageFa = "لینک‌هایی در پست یافت شد اما هیچ‌کدام معتبر نبودند ($invalidCount لینک نامعتبر).",
-                userMessageEn = "Links were found in the post, but none were valid ($invalidCount invalid)."
-            )
-        }
+        if (uniqueConfigs.isEmpty()) return null
 
         return TelegramFetchResult(
             postId = post.postId,
@@ -181,6 +222,37 @@ object TelegramConfigExtractor {
             duplicateInPostCount = duplicatesInPost,
             invalidLinkCount = invalidCount
         )
+    }
+
+    /**
+     * Parses, validates, and deduplicates all supported configs from a Telegram message using
+     * the existing [ConfigParser]. Never fabricates fields or drops valid configs due to one bad link.
+     */
+    fun parseConfigsFromPost(
+        post: TelegramChannelPost,
+        parser: ConfigParser,
+        dnsServers: List<String>
+    ): TelegramFetchResult {
+        if (post.messageText.isBlank()) {
+            throw TelegramFetchException(
+                userMessageFa = "آخرین پست کانال @${TelegramChannelFetcher.CHANNEL_USERNAME} خالی است و متنی ندارد.",
+                userMessageEn = "The newest post in @${TelegramChannelFetcher.CHANNEL_USERNAME} is empty."
+            )
+        }
+
+        val candidates = extractAllConfigLinks(post.messageText)
+        if (candidates.isEmpty()) {
+            throw TelegramFetchException(
+                userMessageFa = "هیچ کانفیگ معتبری (VLESS، VMess، Trojan، Shadowsocks، Hysteria2 یا WireGuard) در پست کانال یافت نشد.",
+                userMessageEn = "No valid VPN configurations (VLESS, VMess, Trojan, Shadowsocks, Hysteria2, or WireGuard) were found in the post."
+            )
+        }
+
+        return tryParseConfigsFromPost(post, parser, dnsServers)
+            ?: throw TelegramFetchException(
+                userMessageFa = "لینک‌هایی در پست یافت شد اما هیچ‌کدام معتبر یا پشتیبانی‌شده نبودند (${candidates.size} لینک نامعتبر).",
+                userMessageEn = "Links were found in the post, but none were valid (${candidates.size} invalid)."
+            )
     }
 
     private fun extractMessageTextInnerHtml(postChunk: String): String? {
@@ -202,7 +274,10 @@ object TelegramConfigExtractor {
     }
 
     internal fun htmlToPlainText(rawHtml: String): String {
-        val withNewlines = BREAK_TAG_REGEX.replace(rawHtml, "\n")
+        val withoutScripts = rawHtml
+            .replace(Regex("""<script\b[\s\S]*?</script>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<style\b[\s\S]*?</style>""", RegexOption.IGNORE_CASE), "\n")
+        val withNewlines = BREAK_TAG_REGEX.replace(withoutScripts, "\n")
         val withoutTags = HTML_TAG_REGEX.replace(withNewlines, "")
         return decodeHtmlEntities(withoutTags)
     }
@@ -229,7 +304,6 @@ object TelegramConfigExtractor {
 
     private fun cleanExtractedCandidate(slice: String): String {
         val firstLine = slice
-            .replace('\r', '\n')
             .substringBefore('\n')
             .substringBefore('`')
             .substringBefore('<')
@@ -240,13 +314,23 @@ object TelegramConfigExtractor {
         val scheme = firstLine.substringBefore("://").lowercase()
         val cleaned = if (scheme == "vmess") {
             // VMess Base64 payload never contains whitespace or surrounding prose
-            firstLine.takeWhile { !it.isWhitespace() && it != '"' && it != '\'' && it != ')' && it != ']' }
+            firstLine.takeWhile {
+                !it.isWhitespace() &&
+                    it != '"' && it != '\'' &&
+                    it != ')' && it != ']' &&
+                    it != ',' && it != ';' && it != '|'
+            }
         } else {
             // For VLESS / Trojan / Shadowsocks: keep `#fragment` if present, stop before quotes/brackets
             val hashIdx = firstLine.indexOf('#')
             if (hashIdx >= 0) {
                 val beforeHash = firstLine.substring(0, hashIdx)
-                val base = beforeHash.takeWhile { !it.isWhitespace() && it != '"' && it != '\'' && it != ')' && it != ']' }
+                val base = beforeHash.takeWhile {
+                    !it.isWhitespace() &&
+                        it != '"' && it != '\'' &&
+                        it != ')' && it != ']' &&
+                        it != ',' && it != ';'
+                }
                 if (base.length < hashIdx) {
                     // Whitespace or delimiter appeared before '#'; treat '#' as trailing prose/hashtag
                     base.trimEnd('.', ',', ';')
@@ -255,12 +339,17 @@ object TelegramConfigExtractor {
                         .substringBefore('"')
                         .substringBefore('\'')
                         .substringBefore("  ")
-                        .trimEnd('.', ',', ';', ')', ']', ' ')
+                        .substringBefore(" #")
+                        .trimEnd('.', ',', ';', ')', ']', ' ', ':', '-', '|')
                     if (base.isEmpty()) "" else "$base#$remark"
                 }
             } else {
-                firstLine.takeWhile { !it.isWhitespace() && it != '"' && it != '\'' && it != ')' && it != ']' }
-                    .trimEnd('.', ',', ';')
+                firstLine.takeWhile {
+                    !it.isWhitespace() &&
+                        it != '"' && it != '\'' &&
+                        it != ')' && it != ']' &&
+                        it != ',' && it != ';' && it != '|'
+                }.trimEnd('.', ',', ';')
             }
         }
         return cleaned.trim()

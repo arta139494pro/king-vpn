@@ -326,7 +326,7 @@ fun ServersScreen(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "GET LATEST CONFIGS",
+                        text = "Get Latest Configs",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface.copy(
                             alpha = if (telegramState.isLoading) 0.65f else 1f

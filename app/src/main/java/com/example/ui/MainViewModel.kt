@@ -366,43 +366,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         telegramFetchJob = viewModelScope.launch {
             try {
-                val fetched = telegramFetcher.fetchLatestConfigs(dnsServers = dnsList)
-                val items = fetched.configs.map { cfg ->
-                    val existingId = repository.findServerIdByFingerprint(cfg.fingerprint)
-                    TelegramExtractedConfig(
-                        parsed = cfg,
-                        isAlreadyImported = existingId != null,
-                        importedServerId = existingId
+                val fetched = telegramFetcher.fetchLatestConfigs(
+                    channelUsername = TelegramChannelFetcher.CHANNEL_USERNAME,
+                    dnsServers = dnsList,
+                    isRefresh = keepExistingOnRefresh
+                )
+                if (fetched.isUnchanged && keepExistingOnRefresh) {
+                    val upToDateMsg = if (isFa) {
+                        "پست جدیدی در کانال @${TelegramChannelFetcher.CHANNEL_USERNAME} منتشر نشده است؛ لیست به‌روز است."
+                    } else {
+                        "No new post in @${TelegramChannelFetcher.CHANNEL_USERNAME}; list is up to date."
+                    }
+                    val refreshedItems = previousState.items.map { existing ->
+                        val storedId = repository.findServerIdByFingerprint(existing.parsed.fingerprint)
+                        existing.copy(isAlreadyImported = storedId != null, importedServerId = storedId)
+                    }
+                    _telegramState.value = previousState.copy(
+                        isDialogOpen = true,
+                        isLoading = false,
+                        channelUsername = TelegramChannelFetcher.CHANNEL_USERNAME,
+                        items = refreshedItems,
+                        errorMessage = null,
+                        statusNote = upToDateMsg
+                    )
+                } else {
+                    val items = fetched.configs.map { cfg ->
+                        val existingId = repository.findServerIdByFingerprint(cfg.fingerprint)
+                        TelegramExtractedConfig(
+                            parsed = cfg,
+                            isAlreadyImported = existingId != null,
+                            importedServerId = existingId
+                        )
+                    }
+                    val alreadyStoredCount = items.count { it.isAlreadyImported }
+                    val preservedSelection = previousState.selectedFingerprint
+                        ?.takeIf { fp -> items.any { it.parsed.fingerprint == fp } }
+                        ?: items.firstOrNull()?.parsed?.fingerprint
+                    val note = if (isRefresh && keepExistingOnRefresh) {
+                        val newCount = items.count { item ->
+                            previousState.items.none { it.parsed.fingerprint == item.parsed.fingerprint }
+                        }
+                        if (newCount > 0) {
+                            if (isFa) "$newCount کانفیگ جدید دریافت شد." else "$newCount new config(s) fetched."
+                        } else {
+                            if (isFa) "لیست به‌روزرسانی شد (مورد جدیدی اضافه نشده)." else "List refreshed (no new configs)."
+                        }
+                    } else null
+
+                    _telegramState.value = TelegramFetchState(
+                        isDialogOpen = true,
+                        isLoading = false,
+                        channelUsername = TelegramChannelFetcher.CHANNEL_USERNAME,
+                        postId = fetched.postId,
+                        publishedAt = fetched.publishedAt,
+                        items = items,
+                        selectedFingerprint = preservedSelection,
+                        duplicateCount = fetched.duplicateInPostCount + alreadyStoredCount,
+                        invalidLinkCount = fetched.invalidLinkCount,
+                        errorMessage = null,
+                        statusNote = note
                     )
                 }
-                val alreadyStoredCount = items.count { it.isAlreadyImported }
-                val preservedSelection = previousState.selectedFingerprint
-                    ?.takeIf { fp -> items.any { it.parsed.fingerprint == fp } }
-                    ?: items.firstOrNull()?.parsed?.fingerprint
-                val note = if (isRefresh && keepExistingOnRefresh) {
-                    val newCount = items.count { item ->
-                        previousState.items.none { it.parsed.fingerprint == item.parsed.fingerprint }
-                    }
-                    if (newCount > 0) {
-                        if (isFa) "$newCount کانفیگ جدید دریافت شد." else "$newCount new config(s) fetched."
-                    } else {
-                        if (isFa) "لیست به‌روزرسانی شد (مورد جدیدی اضافه نشده)." else "List refreshed (no new configs)."
-                    }
-                } else null
-
-                _telegramState.value = TelegramFetchState(
-                    isDialogOpen = true,
-                    isLoading = false,
-                    channelUsername = TelegramChannelFetcher.CHANNEL_USERNAME,
-                    postId = fetched.postId,
-                    publishedAt = fetched.publishedAt,
-                    items = items,
-                    selectedFingerprint = preservedSelection,
-                    duplicateCount = fetched.duplicateInPostCount + alreadyStoredCount,
-                    invalidLinkCount = fetched.invalidLinkCount,
-                    errorMessage = null,
-                    statusNote = note
-                )
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: TelegramFetchException) {
                 val msg = if (isFa) ex.userMessageFa else ex.userMessageEn
                 _telegramState.value = if (keepExistingOnRefresh) {
@@ -423,11 +449,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (ex: Exception) {
                 val msg = if (isFa) {
-                    "خطای غیرمنتظره در دریافت پیکربندی‌ها: ${ex.javaClass.simpleName}"
+                    "خطای غیرمنتظره در دریافت پیام تلگرام: ${ex.javaClass.simpleName}"
                 } else {
-                    "Unexpected error while fetching configurations: ${ex.javaClass.simpleName}"
+                    "Unexpected Telegram fetch error: ${ex.javaClass.simpleName}"
                 }
-                LiveLogStore.error("FETCH", msg)
+                LiveLogStore.error("TELEGRAM", msg)
                 _telegramState.value = TelegramFetchState(
                     isDialogOpen = true,
                     isLoading = false,

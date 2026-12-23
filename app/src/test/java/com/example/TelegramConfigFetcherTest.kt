@@ -151,6 +151,27 @@ class TelegramConfigFetcherTest {
         val extracted = TelegramConfigExtractor.extractAllConfigLinks(text)
         assertEquals(1, extracted.size)
         assertFalse(extracted.first().contains("#ConfingV2RaayNG"))
+
+        val withFragmentAndHashtag = "\u200Btrojan://secretpass@tr.example.com:443?security=tls&sni=tr.example.com#TR_Node #ConfingV2RaayNG"
+        val extracted2 = TelegramConfigExtractor.extractAllConfigLinks(withFragmentAndHashtag)
+        assertEquals(1, extracted2.size)
+        assertTrue(extracted2.first().startsWith("trojan://"))
+        assertTrue(extracted2.first().contains("#TR_Node"))
+        assertFalse(extracted2.first().contains("#ConfingV2RaayNG"))
+    }
+
+    @Test
+    fun refreshReturnsUnchangedWhenPostIdAndContentMatch() = runBlocking {
+        val html = """<div data-post="ConfingV2RaayNG/500"><div class="tgme_widget_message_text">$validTrojan</div></div>"""
+        val fetcher = TelegramChannelFetcher(parser) { html }
+
+        val first = fetcher.fetchLatestConfigs(isRefresh = false)
+        assertFalse(first.isUnchanged)
+        assertEquals(1, first.configs.size)
+
+        val second = fetcher.fetchLatestConfigs(isRefresh = true)
+        assertTrue(second.isUnchanged)
+        assertTrue(second.configs.isEmpty())
     }
 
     @Test
@@ -175,11 +196,11 @@ class TelegramConfigFetcherTest {
 
         // Empty post text
         val emptyPostHtml = """<div data-post="ConfingV2RaayNG/99"><div class="tgme_widget_message_text">   </div></div>"""
-        assertTrue(expectFetchError { emptyPostHtml }.userMessageEn.contains("empty", ignoreCase = true))
+        assertTrue(expectFetchError { emptyPostHtml }.userMessageEn.contains("No valid VPN configurations", ignoreCase = true))
 
         // Post without any valid VPN links
         val noLinksHtml = """<div data-post="ConfingV2RaayNG/100"><div class="tgme_widget_message_text">سلام دوستان</div></div>"""
-        assertTrue(expectFetchError { noLinksHtml }.userMessageEn.contains("No valid", ignoreCase = true))
+        assertTrue(expectFetchError { noLinksHtml }.userMessageEn.contains("No valid VPN configurations", ignoreCase = true))
 
         // Post with only invalid links
         val onlyInvalidHtml = """<div data-post="ConfingV2RaayNG/101"><div class="tgme_widget_message_text">vless://bad-uuid@host.com:99999#Bad</div></div>"""
@@ -193,5 +214,82 @@ class TelegramConfigFetcherTest {
 
         // Generic IO failure
         assertTrue(expectFetchError { throw IOException("connection reset") }.userMessageEn.contains("connection reset", ignoreCase = true))
+    }
+
+    @Test
+    fun searchesBackwardsSkippingAnnouncementsEmptyAndInvalidPostsAndPicksNewestValid() = runBlocking {
+        val html = """
+            <html><body>
+            <div data-post="ConfingV2RaayNG/100">
+              <div class="tgme_widget_message_text">$validSs</div>
+            </div>
+            <div data-post="ConfingV2RaayNG/102">
+              <div class="tgme_widget_message_text">$validVless<br/>$validTrojan</div>
+            </div>
+            <div data-post="ConfingV2RaayNG/103">
+              <div class="tgme_widget_message_text">ssr://invalid-legacy-link<br/>tuic://unsupported@host:443#TUIC</div>
+            </div>
+            <div data-post="ConfingV2RaayNG/104">
+              <div class="tgme_widget_message_text">vless://not-a-uuid@bad.example.com:443?security=reality#Broken</div>
+            </div>
+            <div data-post="ConfingV2RaayNG/105">
+              <div class="tgme_widget_message_text">   </div>
+            </div>
+            <div data-post="ConfingV2RaayNG/106">
+              <div class="tgme_widget_message_text">اطلاعیه مهم: امشب سرورها بروزرسانی می‌شوند!</div>
+            </div>
+            </body></html>
+        """.trimIndent()
+
+        val fetcher = TelegramChannelFetcher(parser) { html }
+        val result = fetcher.fetchLatestConfigs()
+
+        // Must skip 106 (announcement), 105 (empty), 104 (invalid VLESS), 103 (unsupported SSR/TUIC)
+        // and pick 102 — NOT older post 100
+        assertEquals("ConfingV2RaayNG/102", result.postId)
+        assertEquals(2, result.configs.size)
+        assertEquals(setOf(VpnProtocol.VLESS, VpnProtocol.TROJAN), result.configs.map { it.protocol }.toSet())
+    }
+
+    @Test
+    fun paginatesBackwardsWithBeforeParameterWhenLatestPageHasNoValidConfigs() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val page1 = """
+            <html><body>
+            <div data-post="ConfingV2RaayNG/201"><div class="tgme_widget_message_text">سلام دوستان</div></div>
+            <div data-post="ConfingV2RaayNG/202"><div class="tgme_widget_message_text">کانال ما را به دوستان خود معرفی کنید</div></div>
+            </body></html>
+        """.trimIndent()
+        val page2 = """
+            <html><body>
+            <div data-post="ConfingV2RaayNG/199"><div class="tgme_widget_message_text">$validSs</div></div>
+            <div data-post="ConfingV2RaayNG/200"><div class="tgme_widget_message_text">hy2://pw@hy.example.com:443?sni=hy.example.com#HY2_Node</div></div>
+            </body></html>
+        """.trimIndent()
+
+        val fetcher = TelegramChannelFetcher(parser) { url ->
+            requestedUrls.add(url)
+            if (url.contains("before=201")) page2 else page1
+        }
+
+        val result = fetcher.fetchLatestConfigs()
+        assertEquals(2, requestedUrls.size)
+        assertEquals("https://t.me/s/ConfingV2RaayNG", requestedUrls[0])
+        assertEquals("https://t.me/s/ConfingV2RaayNG?before=201", requestedUrls[1])
+        assertEquals("ConfingV2RaayNG/200", result.postId)
+        assertEquals(1, result.configs.size)
+        assertEquals(VpnProtocol.HYSTERIA2, result.configs.first().protocol)
+    }
+
+    @Test
+    fun detectsExtendedVpnPrefixesWithoutMergingAdjacentLinks() {
+        val text = "ssr://legacy ssr_end tuic://u:p@t.example.com:443#T hy2://pw@h.example.com:443#H wireguard://priv@w.example.com:51820#WG socks5://u:p@s.example.com:1080#S"
+        val links = TelegramConfigExtractor.extractAllConfigLinks(text)
+        assertEquals(5, links.size)
+        assertTrue(links[0].startsWith("ssr://"))
+        assertTrue(links[1].startsWith("tuic://"))
+        assertTrue(links[2].startsWith("hy2://"))
+        assertTrue(links[3].startsWith("wireguard://"))
+        assertTrue(links[4].startsWith("socks5://"))
     }
 }

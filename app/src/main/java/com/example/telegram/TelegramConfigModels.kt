@@ -19,7 +19,8 @@ data class TelegramFetchResult(
     val publishedAt: String?,
     val configs: List<ParsedServerConfig>,
     val duplicateInPostCount: Int,
-    val invalidLinkCount: Int
+    val invalidLinkCount: Int,
+    val isUnchanged: Boolean = false
 )
 
 data class TelegramFetchState(

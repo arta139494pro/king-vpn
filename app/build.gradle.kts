@@ -16,7 +16,7 @@ android {
     applicationId = "com.aistudio.kingvpn.qxztrm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
+    versionCode = 2
     versionName = ""
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

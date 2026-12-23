@@ -56,9 +56,8 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalGlassTokens
 
 /**
- * Liquid Glass dialog displaying extracted VPN configurations alongside the
- * displayed `@ConfingV2RaayNG` channel identifier.
- * Keeps UI copy strictly source-neutral and reuses the existing VPN engine flow.
+ * Liquid Glass dialog displaying VPN configurations extracted from the public
+ * Telegram channel `@ConfingV2RaayNG` using the existing VPN engine flow.
  */
 @Composable
 fun TelegramConfigsDialog(
@@ -125,14 +124,14 @@ fun TelegramConfigsDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         val subtitle = when {
-                            state.isLoading -> if (isPersian) "در حال دریافت آخرین کانفیگ‌ها..." else "Fetching latest configurations..."
+                            state.isLoading -> if (isPersian) "در حال دریافت آخرین پست..." else "Fetching latest post..."
                             state.postId != null -> if (isPersian) {
-                                "بروزرسانی ${state.postId.substringAfterLast('/')}" +
+                                "پست ${state.postId.substringAfterLast('/')}" +
                                     (state.publishedAt?.take(16)?.replace('T', ' ')?.let { " • $it" } ?: "")
                             } else {
-                                "Update ${state.postId.substringAfterLast('/')}"
+                                "Post ${state.postId.substringAfterLast('/')}"
                             }
-                            else -> if (isPersian) "دریافت خودکار کانفیگ" else "Automatic Config Fetcher"
+                            else -> if (isPersian) "دریافت خودکار کانفیگ از تلگرام" else "Telegram Config Fetcher"
                         }
                         Text(
                             text = subtitle,
@@ -187,8 +186,8 @@ fun TelegramConfigsDialog(
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = if (isPersian) "در حال بررسی و استخراج آخرین کانفیگ‌های معتبر..."
-                            else "Checking and extracting latest valid configurations...",
+                            text = if (isPersian) "در حال خواندن آخرین پیام کانال @${state.channelUsername}..."
+                            else "Reading latest message from @${state.channelUsername}...",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
