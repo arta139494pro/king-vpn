@@ -721,6 +721,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.setEnableIpv6(enabled) }
     }
 
+    fun saveBypassedPackages(
+        context: Context,
+        packages: Set<String>,
+        onSaved: () -> Unit = {}
+    ) {
+        val isFa = settings.value.language == AppLanguage.PERSIAN
+        val sanitized = packages
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != context.packageName }
+            .toSet()
+        val previous = settings.value.bypassedPackages
+        val changed = sanitized != previous
+        val isConnected = connectionState.value == VpnConnectionState.CONNECTED
+
+        viewModelScope.launch {
+            settingsStore.setBypassedPackages(sanitized)
+            if (isConnected && changed) {
+                VpnEngineManager.requestReapplyBypass(context)
+            }
+            LiveLogStore.info(
+                "BYPASS",
+                "Saved App Bypass selection: ${sanitized.size} app(s)" +
+                    if (isConnected && changed) " (reapplying active tunnel routing)" else ""
+            )
+            val msg = if (isFa) {
+                if (isConnected && changed) {
+                    "تنظیمات جداکننده برنامه‌ها ذخیره شد (${sanitized.size} برنامه) و روی تونل فعال اعمال می‌شود."
+                } else {
+                    "تنظیمات جداکننده برنامه‌ها با موفقیت ذخیره شد (${sanitized.size} برنامه)."
+                }
+            } else {
+                if (isConnected && changed) {
+                    "App Bypass saved (${sanitized.size} app(s)) and applying to active tunnel."
+                } else {
+                    "App Bypass settings saved (${sanitized.size} app(s))."
+                }
+            }
+            _snackbarEvents.tryEmit(msg)
+            onSaved()
+        }
+    }
+
     fun clearAllConfigs(context: Context) {
         val isFa = settings.value.language == AppLanguage.PERSIAN
         viewModelScope.launch {

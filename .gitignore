@@ -17,6 +17,3 @@ local.properties
 .env
 debug.keystore
 .android-preview/
-*.jks
-*.keystore
-*.apk

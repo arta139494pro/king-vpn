@@ -2,14 +2,14 @@
 
 **KING VPN** is a native Android VPN client written in Kotlin and Jetpack Compose with a **Persian (RTL) Liquid Glass** interface, encrypted local configuration storage, and real VPN tunneling powered by **`xray-rust-mobile`**.
 
-## کانفیگ‌های آماده — Telegram Config Channels
+## کانال‌های تلگرام — اگر کانفیگ خوب می‌خواهید
 
 اگر کانفیگ خوب می‌خواهید از این دو کانال تلگرامی استفاده کنید:
 
 - [@ConfingV2RaayNG](https://t.me/ConfingV2RaayNG)
 - [@v2rayngvpn](https://t.me/v2rayngvpn)
 
-**Looking for good configs?** Use these two Telegram channels: [@ConfingV2RaayNG](https://t.me/ConfingV2RaayNG) and [@v2rayngvpn](https://t.me/v2rayngvpn).
+**Need good VPN configs?** Join these Telegram channels: [@ConfingV2RaayNG](https://t.me/ConfingV2RaayNG) — [@v2rayngvpn](https://t.me/v2rayngvpn)
 
 ## Key Features
 

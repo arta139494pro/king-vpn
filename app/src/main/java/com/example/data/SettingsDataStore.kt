@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppLanguage
 import com.example.model.AppSettings
@@ -27,6 +28,7 @@ class SettingsDataStore(private val context: Context) {
         val SHOW_NOTIFICATION = booleanPreferencesKey("show_notification")
         val ENABLE_IPV6 = booleanPreferencesKey("enable_ipv6")
         val SELECTED_SERVER_ID = longPreferencesKey("selected_server_id")
+        val BYPASSED_PACKAGES = stringSetPreferencesKey("bypassed_packages")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -39,7 +41,12 @@ class SettingsDataStore(private val context: Context) {
             customDns = prefs[Keys.CUSTOM_DNS] ?: "",
             showNotification = prefs[Keys.SHOW_NOTIFICATION] ?: true,
             enableIpv6 = prefs[Keys.ENABLE_IPV6] ?: false,
-            selectedServerId = prefs[Keys.SELECTED_SERVER_ID]?.takeIf { it > 0L }
+            selectedServerId = prefs[Keys.SELECTED_SERVER_ID]?.takeIf { it > 0L },
+            bypassedPackages = prefs[Keys.BYPASSED_PACKAGES]
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
         )
     }
 
@@ -79,6 +86,14 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit {
             if (serverId == null) it.remove(Keys.SELECTED_SERVER_ID)
             else it[Keys.SELECTED_SERVER_ID] = serverId
+        }
+    }
+
+    suspend fun setBypassedPackages(packages: Set<String>) {
+        val sanitized = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        context.settingsDataStore.edit {
+            if (sanitized.isEmpty()) it.remove(Keys.BYPASSED_PACKAGES)
+            else it[Keys.BYPASSED_PACKAGES] = sanitized
         }
     }
 }

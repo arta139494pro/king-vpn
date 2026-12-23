@@ -53,6 +53,8 @@ class KingVpnService : XrayVpnService() {
     private var currentSettings: AppSettings = AppSettings()
     private var activeServerId: Long = -1L
     private var activeServerName: String = ""
+    @Volatile
+    private var isReapplyingBypass: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -62,7 +64,9 @@ class KingVpnService : XrayVpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_DISCONNECT -> handleDisconnect()
+            ACTION_APPLY_BYPASS -> handleApplyBypass()
             ACTION_CONNECT -> {
+                isReapplyingBypass = false
                 val serverId = intent.getLongExtra(EXTRA_SERVER_ID, -1L)
                 if (serverId <= 0L) {
                     VpnEngineManager.markError("سرور معتبری انتخاب نشده است.")
@@ -98,6 +102,7 @@ class KingVpnService : XrayVpnService() {
             val isPersian = settings.language == AppLanguage.PERSIAN
 
             if (VpnService.prepare(this@KingVpnService) != null) {
+                isReapplyingBypass = false
                 VpnEngineManager.markError(
                     if (isPersian) "مجوز VPN اندروید صادر نشده است. لطفاً مجدداً دکمه اتصال را لمس کنید."
                     else "Android VPN permission is required."
@@ -112,6 +117,7 @@ class KingVpnService : XrayVpnService() {
                 dnsServers = settings.resolveDnsServers()
             )
             val payload = payloadResult.getOrElse { error ->
+                isReapplyingBypass = false
                 val message = ConnectionErrorMapper.toUserMessage(error, isPersian)
                 VpnEngineManager.markError(message)
                 stopForegroundSafely()
@@ -138,6 +144,7 @@ class KingVpnService : XrayVpnService() {
                     DEFAULT_MTU
                 )
             } catch (ex: Throwable) {
+                isReapplyingBypass = false
                 Log.e(TAG, "Tunnel startup exception: ${ex.javaClass.simpleName}")
                 LiveLogStore.error("ENGINE", "Startup exception: ${ex.javaClass.simpleName} — ${ex.message.orEmpty()}")
                 val message = ConnectionErrorMapper.toUserMessage(ex, isPersian)
@@ -165,6 +172,31 @@ class KingVpnService : XrayVpnService() {
             }
         }
 
+        val bypassPackages = currentSettings.bypassedPackages
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != packageName }
+            .distinct()
+
+        if (bypassPackages.isNotEmpty()) {
+            var appliedCount = 0
+            var skippedCount = 0
+            bypassPackages.forEach { pkg ->
+                runCatching {
+                    builder.addDisallowedApplication(pkg)
+                }.onSuccess {
+                    appliedCount++
+                }.onFailure { err ->
+                    skippedCount++
+                    Log.w(TAG, "Skipping bypass package $pkg: ${err.javaClass.simpleName}")
+                }
+            }
+            LiveLogStore.info(
+                "BYPASS",
+                "Applied App Bypass routing: $appliedCount excluded" +
+                    if (skippedCount > 0) " ($skippedCount skipped)" else ""
+            )
+        }
+
         return builder
     }
 
@@ -182,6 +214,7 @@ class KingVpnService : XrayVpnService() {
     }
 
     override fun onXrayTunnelStarted() {
+        isReapplyingBypass = false
         val container = (application as KingVpnApp).container
         VpnEngineManager.markConnected(activeServerId, activeServerName)
 
@@ -203,6 +236,7 @@ class KingVpnService : XrayVpnService() {
     }
 
     override fun onXrayTunnelStartFailed(error: Throwable) {
+        isReapplyingBypass = false
         cancelBackgroundJobs()
         val isPersian = currentSettings.language == AppLanguage.PERSIAN
         val message = ConnectionErrorMapper.toUserMessage(error, isPersian)
@@ -214,6 +248,10 @@ class KingVpnService : XrayVpnService() {
     }
 
     override fun onXrayTunnelStartCancelled() {
+        if (isReapplyingBypass) {
+            LiveLogStore.debug("BYPASS", "Ignoring startup cancellation during live bypass reapply")
+            return
+        }
         cancelBackgroundJobs()
         LiveLogStore.warn("ENGINE", "Tunnel startup was cancelled")
         VpnEngineManager.markDisconnected()
@@ -222,6 +260,7 @@ class KingVpnService : XrayVpnService() {
     }
 
     override fun onXrayTunnelFatalError(error: Throwable) {
+        isReapplyingBypass = false
         cancelBackgroundJobs()
         val isPersian = currentSettings.language == AppLanguage.PERSIAN
         val message = ConnectionErrorMapper.toUserMessage(error, isPersian)
@@ -289,7 +328,40 @@ class KingVpnService : XrayVpnService() {
         }
     }
 
+    private fun handleApplyBypass() {
+        val targetServerId = activeServerId
+        if (targetServerId <= 0L) {
+            LiveLogStore.debug("BYPASS", "No active tunnel; bypass rules will apply on next connect")
+            return
+        }
+        serviceScope.launch {
+            val container = (application as KingVpnApp).container
+            val updatedSettings = runCatching { container.settingsDataStore.settingsFlow.first() }
+                .getOrDefault(currentSettings)
+            if (updatedSettings.bypassedPackages == currentSettings.bypassedPackages) {
+                return@launch
+            }
+            val isPersian = updatedSettings.language == AppLanguage.PERSIAN
+            val count = updatedSettings.bypassedPackages.size
+            LiveLogStore.info("BYPASS", "Rebuilding tunnel routing rules for $count bypassed app(s)")
+            isReapplyingBypass = true
+            currentSettings = updatedSettings
+            cancelBackgroundJobs()
+            VpnEngineManager.updateHealthStatus(
+                TunnelHealthStatus.CHECKING,
+                if (isPersian) "در حال اعمال قوانین جداکننده برنامه‌ها..."
+                else "Applying App Bypass routing rules..."
+            )
+            runCatching { closeAllXrayVpnConnections() }
+            runCatching { stopXrayTunnel() }
+            delay(200L)
+            if (!isReapplyingBypass) return@launch
+            startTunnelForServer(targetServerId)
+        }
+    }
+
     private fun handleDisconnect() {
+        isReapplyingBypass = false
         cancelBackgroundJobs()
         VpnEngineManager.markDisconnecting()
         if (currentSettings.showNotification) {
@@ -446,6 +518,7 @@ class KingVpnService : XrayVpnService() {
         const val NOTIFICATION_ID = 1001
         const val ACTION_CONNECT = "com.example.vpn.ACTION_CONNECT"
         const val ACTION_DISCONNECT = "com.example.vpn.ACTION_DISCONNECT"
+        const val ACTION_APPLY_BYPASS = "com.example.vpn.ACTION_APPLY_BYPASS"
         const val EXTRA_SERVER_ID = "extra_server_id"
 
         fun createNotificationChannel(context: Context) {

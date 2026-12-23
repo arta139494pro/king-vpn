@@ -21,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
@@ -80,6 +82,7 @@ fun SettingsScreen(
     onSaveCustomDns: (String) -> Boolean,
     onShowNotificationChange: (Boolean) -> Unit,
     onEnableIpv6Change: (Boolean) -> Unit,
+    onOpenAppBypass: () -> Unit,
     onOpenLogs: () -> Unit,
     onClearLogs: () -> Unit,
     onClearAllConfigs: () -> Unit,
@@ -201,6 +204,24 @@ fun SettingsScreen(
                     onCheckedChange = onEnableIpv6Change,
                     testTag = "switch_ipv6"
                 )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = Color.White.copy(alpha = 0.08f))
+                val bypassCount = settings.bypassedPackages.size
+                ClickableSettingRow(
+                    icon = Icons.Rounded.CallSplit,
+                    title = if (isPersian) "جداکننده برنامه‌ها" else "App Bypass",
+                    subtitle = if (isPersian) {
+                        if (bypassCount == 0) "همه برنامه‌ها از تونل VPN عبور می‌کنند • انتخاب برنامه‌ها برای اتصال مستقیم"
+                        else "$bypassCount برنامه از تونل VPN مستثنی شده (اتصال مستقیم)"
+                    } else {
+                        if (bypassCount == 0) "All apps use VPN • Pick apps to connect directly"
+                        else "$bypassCount app(s) bypassing VPN (direct connection)"
+                    },
+                    iconTint = tokens.accentGlow,
+                    showChevron = true,
+                    testTag = "setting_app_bypass",
+                    horizontalPadding = 0.dp,
+                    onClick = onOpenAppBypass
+                )
             }
 
             // DNS settings
@@ -274,7 +295,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Info,
                     title = if (isPersian) "درباره KING VPN" else "About KING VPN",
                     subtitle = if (isPersian) "موتور xray-rust-mobile"
-                    else "xray-rust-mobile",
+                    else "xray-rust-mobile engine",
                     iconTint = tokens.accentGlow,
                     onClick = { showAboutDialog = true }
                 )
@@ -443,13 +464,17 @@ private fun ClickableSettingRow(
     subtitle: String,
     iconTint: Color,
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    showChevron: Boolean = false,
+    testTag: String? = null,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 8.dp,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = horizontalPadding, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
@@ -457,6 +482,14 @@ private fun ClickableSettingRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (showChevron) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

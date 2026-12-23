@@ -58,6 +58,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.components.GlassBottomBar
 import com.example.ui.components.LiquidBackground
 import com.example.ui.components.NavBarItemData
+import com.example.ui.screens.AppBypassScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.NameConfigDialog
@@ -74,6 +75,7 @@ object KingVpnRoutes {
     const val LOGS = "logs"
     const val SETTINGS = "settings"
     const val QR_SCANNER = "qr_scanner"
+    const val APP_BYPASS = "app_bypass"
 }
 
 class MainActivity : ComponentActivity() {
@@ -223,11 +225,13 @@ private fun KingVpnRootApp(
             Scaffold(
                 containerColor = Color.Transparent,
                 snackbarHost = {
+                    val hideBottomBar = currentRoute == KingVpnRoutes.QR_SCANNER ||
+                        currentRoute == KingVpnRoutes.APP_BYPASS
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
                             .navigationBarsPadding()
-                            .padding(bottom = if (currentRoute != KingVpnRoutes.QR_SCANNER) 84.dp else 16.dp)
+                            .padding(bottom = if (!hideBottomBar) 84.dp else 16.dp)
                     )
                 }
             ) { _ ->
@@ -382,6 +386,11 @@ private fun KingVpnRootApp(
                                 onSaveCustomDns = viewModel::saveCustomDns,
                                 onShowNotificationChange = viewModel::setShowNotification,
                                 onEnableIpv6Change = viewModel::setEnableIpv6,
+                                onOpenAppBypass = {
+                                    navController.navigate(KingVpnRoutes.APP_BYPASS) {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onOpenLogs = {
                                     navController.navigate(KingVpnRoutes.LOGS) {
                                         popUpTo(KingVpnRoutes.HOME) { saveState = true }
@@ -391,6 +400,20 @@ private fun KingVpnRootApp(
                                 },
                                 onClearLogs = viewModel::clearLogs,
                                 onClearAllConfigs = { viewModel.clearAllConfigs(context) }
+                            )
+                        }
+
+                        composable(KingVpnRoutes.APP_BYPASS) {
+                            AppBypassScreen(
+                                savedBypassedPackages = settings.bypassedPackages,
+                                isVpnConnected = connectionState == VpnConnectionState.CONNECTED,
+                                isPersian = isPersian,
+                                onBack = { navController.popBackStack() },
+                                onConfirm = { selected ->
+                                    viewModel.saveBypassedPackages(context, selected) {
+                                        navController.popBackStack()
+                                    }
+                                }
                             )
                         }
 
@@ -409,7 +432,7 @@ private fun KingVpnRootApp(
                         }
                     }
 
-                    if (currentRoute != KingVpnRoutes.QR_SCANNER) {
+                    if (currentRoute != KingVpnRoutes.QR_SCANNER && currentRoute != KingVpnRoutes.APP_BYPASS) {
                         GlassBottomBar(
                             items = navItems,
                             currentRoute = currentRoute,

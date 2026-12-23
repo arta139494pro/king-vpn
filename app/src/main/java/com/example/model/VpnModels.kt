@@ -176,7 +176,8 @@ data class AppSettings(
     val customDns: String = "",
     val showNotification: Boolean = true,
     val enableIpv6: Boolean = false,
-    val selectedServerId: Long? = null
+    val selectedServerId: Long? = null,
+    val bypassedPackages: Set<String> = emptySet()
 ) {
     fun resolveDnsServers(): List<String> = when (dnsPreset) {
         DnsPreset.CUSTOM -> customDns.split(",", " ", ";")

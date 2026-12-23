@@ -16,7 +16,7 @@ android {
     applicationId = "com.aistudio.kingvpn.qxztrm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
+    versionCode = 3
     versionName = ""
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -31,10 +31,6 @@ android {
       storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
-      // Enable all signature schemes for maximum publish compatibility
-      enableV1Signing = true
-      enableV2Signing = true
-      enableV3Signing = true
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")

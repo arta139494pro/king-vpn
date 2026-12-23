@@ -74,6 +74,19 @@ object VpnEngineManager {
         context.startService(intent)
     }
 
+    fun requestReapplyBypass(context: Context) {
+        if (_connectionState.value != VpnConnectionState.CONNECTED) return
+        LiveLogStore.info("BYPASS", "Requested live tunnel routing refresh for App Bypass rules")
+        val intent = Intent(context, KingVpnService::class.java).apply {
+            action = KingVpnService.ACTION_APPLY_BYPASS
+        }
+        runCatching {
+            context.startService(intent)
+        }.onFailure { ex ->
+            LiveLogStore.warn("BYPASS", "Could not dispatch routing refresh: ${ex.javaClass.simpleName}")
+        }
+    }
+
     fun clearError() {
         _errorMessage.value = null
         if (_connectionState.value == VpnConnectionState.ERROR) {
