@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">KING VPN</string>
+    <string name="vpn_notification_channel_name">وضعیت اتصال VPN</string>
+    <string name="vpn_notification_channel_desc">نمایش وضعیت واقعی تونل VPN و میزان مصرف ترافیک</string>
+    <string name="vpn_notification_disconnect">قطع اتصال</string>
+    <string name="vpn_notification_connecting">در حال برقراری تونل امن...</string>
+    <string name="vpn_notification_connected">متصل به %1$s</string>
+    <string name="vpn_notification_disconnecting">در حال قطع اتصال...</string>
+</resources>
